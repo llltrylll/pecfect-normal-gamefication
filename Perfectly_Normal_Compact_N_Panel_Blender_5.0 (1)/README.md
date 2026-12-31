@@ -10,7 +10,7 @@ Open the 3D View and press **N**. The **Normals** tab uses a custom PN icon and 
 - **Only Manip Verts** — choose the original tool's isolated-geometry workflow before recreating.
 - **Remove** — call the original tool that removes Manip Verts.
 - **Tweak** (Edit Mode) — set **Remove Tweak**, **Converge**, and **Select Affected** directly in the N-panel, then run the original Tweak tool.
-- **Preview & Apply** — add the original Manip Verts: Apply node modifier, edit its public inputs from the N-panel, choose external Manip Verts / Mesh objects, enable **Ready to Apply**, and bake the result with the Apply button.
+- **Preview & Apply** — add the original Manip Verts: Apply node modifier, toggle its viewport preview, remove the preview without baking, edit its public inputs from the N-panel, choose external Manip Verts / Mesh objects, enable **Ready to Apply**, and bake with **Apply Normals**.
 
 The N-panel controls call the original node-based tools. They do not replace their geometry logic.
 

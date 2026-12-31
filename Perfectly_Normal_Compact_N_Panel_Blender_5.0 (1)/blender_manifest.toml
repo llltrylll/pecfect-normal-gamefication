@@ -1,0 +1,15 @@
+name = "Perfectly Normal — Compact N-Panel"
+tagline = "Compact, icon-led normal editing controls in the 3D View N-panel"
+maintainer = "Seth Trowbridge <seth111@gmail.com>"
+website = "https://projects.blender.org/Seth-Adam-Trowbridge/perfectly-normal"
+tags = ["Mesh", "Modeling", "Geometry Nodes"]
+type = "add-on"
+
+id = "perfectly_normal"
+version = "0.0.3"
+blender_version_min = "4.5.0"
+schema_version = "1.0.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Read/write asset resources from/to disk"

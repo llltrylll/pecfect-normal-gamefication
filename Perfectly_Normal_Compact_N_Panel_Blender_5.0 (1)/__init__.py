@@ -236,7 +236,7 @@ class PN_PT_sidebar(bpy.types.Panel):
         for mod in mods:
             box = compact.box()
             head = box.row(align=True)
-            head.label(text=mod.name, icon='MOD_NODES')
+            head.label(text=mod.name, icon='GEOMETRY_NODES')
             apply_button = head.row()
             apply_button.enabled = (context.mode == 'OBJECT')
             apply_button.operator("perfectly_normal.apply_modifier", text="", icon='CHECKMARK').modifier_name = mod.name

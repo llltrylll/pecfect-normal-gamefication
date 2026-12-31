@@ -60,11 +60,8 @@ class PrefsInstall(bpy.types.Operator):
         dst = os.path.abspath(os.path.join(prefs.user_location, asset_name))
         
         try:
-            os.makedirs(dst, exist_ok=True)
-            for item in os.listdir(src):
-                print(item, dst)
-                s = os.path.join(src, item)
-                shutil.copy(s, dst)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copytree(src, dst, dirs_exist_ok=True)
         except Exception as e:
             self.report({'ERROR'}, f"Failed: {str(e)}")
             return {'CANCELLED'}
@@ -112,75 +109,316 @@ def unregister():
         bpy.utils.unregister_class(cls)
 
 # ------------------------------------------------------------------------
-# Compact N-panel UI (custom fork)
+# Perfectly Normal — integrated N-panel workspace
 # ------------------------------------------------------------------------
-import bpy
+import re
 from bpy.utils import previews
 
 _preview_collections = {}
 
+_TOOL_RECREATE = "geometry.manip_verts_re_create"
+_TOOL_REMOVE = "geometry.manip_verts_remove"
+_TOOL_TWEAK = "geometry.manip_verts_tweak"
+
+
 def _icon_id(name):
-    pcoll = _preview_collections.get("main")
-    if pcoll and name in pcoll:
-        return pcoll[name].icon_id
+    collection = _preview_collections.get("main")
+    if collection and name in collection:
+        return collection[name].icon_id
     return 0
+
+
+def _register_sidebar_icons():
+    if _preview_collections:
+        return
+
+    icon_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets", "icons")
+    collection = previews.new()
+    icon_names = ("pn_logo", "recreate", "remove", "tweak", "apply", "external")
+
+    for name in icon_names:
+        path = os.path.join(icon_dir, name + ".png")
+        if not os.path.isfile(path):
+            continue
+        try:
+            collection.load(name, path, 'IMAGE')
+        except Exception as exc:
+            print(f"[Perfectly Normal] Could not load icon {name}: {exc}")
+
+    _preview_collections["main"] = collection
+
+
+def _unregister_sidebar_icons():
+    for collection in tuple(_preview_collections.values()):
+        previews.remove(collection)
+    _preview_collections.clear()
+
+
+def _normalize_label(value):
+    return re.sub(r"[^a-z0-9]", "", str(value).casefold())
+
+
+def _get_tool_operator(idname):
+    module_name, operator_name = idname.split(".", 1)
+    try:
+        module = getattr(bpy.ops, module_name)
+        operator = getattr(module, operator_name)
+        rna = operator.get_rna_type()
+    except (AttributeError, RuntimeError, TypeError):
+        return None, None
+
+    if rna is None:
+        return None, None
+    return operator, rna
+
+
+def _operator_arguments(operator_rna, values):
+    arguments = {}
+    missing = []
+
+    properties = [
+        prop for prop in operator_rna.properties
+        if prop.identifier not in {"rna_type"}
+    ]
+
+    for label, value in values.items():
+        target = _normalize_label(label)
+        prop = next(
+            (candidate for candidate in properties
+             if _normalize_label(candidate.name) == target),
+            None
+        )
+        if prop is None:
+            prop = next(
+                (candidate for candidate in properties
+                 if _normalize_label(candidate.identifier) == target),
+                None
+            )
+
+        if prop is None:
+            missing.append(label)
+        else:
+            arguments[prop.identifier] = value
+
+    return arguments, missing
+
+
+def _run_original_tool(operator_id, values, operator_instance):
+    tool, rna = _get_tool_operator(operator_id)
+    if tool is None:
+        operator_instance.report(
+            {'ERROR'},
+            "Original tool is unavailable. Install or refresh the Perfectly Normal asset library."
+        )
+        return {'CANCELLED'}
+
+    arguments, missing = _operator_arguments(rna, values)
+    if missing:
+        operator_instance.report(
+            {'ERROR'},
+            "The installed tool does not expose these controls: " + ", ".join(missing)
+        )
+        return {'CANCELLED'}
+
+    try:
+        if not tool.poll():
+            operator_instance.report(
+                {'WARNING'},
+                "The original tool cannot run in the current selection or mode."
+            )
+            return {'CANCELLED'}
+        result = tool('INVOKE_DEFAULT', **arguments)
+    except Exception as exc:
+        operator_instance.report({'ERROR'}, f"Perfectly Normal tool failed: {exc}")
+        return {'CANCELLED'}
+
+    if 'CANCELLED' in result:
+        operator_instance.report({'WARNING'}, "The original tool cancelled the operation.")
+    return result
+
+
+def _is_mesh_context(context, modes=None):
+    obj = context.object
+    if obj is None or obj.type != 'MESH':
+        return False
+    return modes is None or context.mode in modes
+
+
+def _interface_inputs(node_group):
+    interface = getattr(node_group, "interface", None)
+    if interface is None:
+        return []
+
+    return [
+        item for item in getattr(interface, "items_tree", ())
+        if getattr(item, "item_type", None) == 'SOCKET'
+        and getattr(item, "in_out", None) == 'INPUT'
+    ]
+
+
+def _find_input_socket(node_group, label):
+    target = _normalize_label(label)
+    return next(
+        (socket for socket in _interface_inputs(node_group)
+         if _normalize_label(socket.name) == target),
+        None
+    )
+
+
+def _draw_modifier_socket(layout, modifier, socket):
+    identifier = socket.identifier
+    if identifier not in modifier:
+        layout.label(text=f"{socket.name}: input unavailable", icon='INFO')
+        return False
+
+    try:
+        layout.prop(modifier, f'["{identifier}"]', text=socket.name)
+        return True
+    except (TypeError, ValueError, RuntimeError) as exc:
+        layout.label(text=f"{socket.name}: could not draw ({exc})", icon='ERROR')
+        return False
+
+
+class PN_OT_recreate(bpy.types.Operator):
+    bl_idname = "perfectly_normal.recreate"
+    bl_label = "Recreate Manip Verts"
+    bl_description = "Create one Manip Vert for each face corner normal"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _is_mesh_context(context, {'OBJECT', 'EDIT_MESH'})
+
+    def execute(self, context):
+        values = {
+            "Only Manip Verts": context.scene.pn_only_manip_verts,
+        }
+        return _run_original_tool(_TOOL_RECREATE, values, self)
+
+
+class PN_OT_remove(bpy.types.Operator):
+    bl_idname = "perfectly_normal.remove"
+    bl_label = "Remove Manip Verts"
+    bl_description = "Delete the loose Manip Vert geometry from the active mesh"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _is_mesh_context(context, {'OBJECT', 'EDIT_MESH'})
+
+    def execute(self, context):
+        return _run_original_tool(_TOOL_REMOVE, {}, self)
+
+
+class PN_OT_tweak(bpy.types.Operator):
+    bl_idname = "perfectly_normal.tweak"
+    bl_label = "Run Tweak"
+    bl_description = "Apply the Tweak controls to the selected Manip Verts or selected faces"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _is_mesh_context(context, {'EDIT_MESH'})
+
+    def execute(self, context):
+        scene = context.scene
+        values = {
+            "Remove Tweak": scene.pn_tweak_remove,
+            "Converge": scene.pn_tweak_converge,
+            "Select Affected": scene.pn_tweak_select_affected,
+        }
+        return _run_original_tool(_TOOL_TWEAK, values, self)
+
 
 class PN_OT_add_apply_modifier(bpy.types.Operator):
     bl_idname = "perfectly_normal.add_apply_modifier"
-    bl_label = "Add Manip Verts: Apply"
-    bl_description = "Add the Perfectly Normal visualization and application modifier"
+    bl_label = "Add Normal Modifier"
+    bl_description = "Add the original Manip Verts: Apply Geometry Nodes modifier"
     bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _is_mesh_context(context, {'OBJECT'})
 
     def execute(self, context):
         obj = context.object
-        if obj is None or obj.type != 'MESH':
-            self.report({'WARNING'}, "Select a mesh object first")
-            return {'CANCELLED'}
-
-        blend_path = os.path.join(os.path.dirname(os.path.realpath(__file__)),
-                                  "assets", "perfectly_normal.blend")
+        blend_path = os.path.join(
+            os.path.dirname(os.path.realpath(__file__)),
+            "assets",
+            "perfectly_normal.blend"
+        )
         group_name = "Manip Verts: Apply"
+
         try:
-            with bpy.data.libraries.load(blend_path, link=False) as (data_from, data_to):
-                if group_name not in data_from.node_groups:
-                    self.report({'ERROR'}, f"Node group not found: {group_name}")
-                    return {'CANCELLED'}
-                data_to.node_groups = [group_name]
-            group = next((ng for ng in data_to.node_groups if ng and ng.name.startswith(group_name)), None)
+            group = bpy.data.node_groups.get(group_name)
             if group is None:
-                group = bpy.data.node_groups.get(group_name)
+                with bpy.data.libraries.load(blend_path, link=False) as (data_from, data_to):
+                    if group_name not in data_from.node_groups:
+                        self.report({'ERROR'}, f"Original node group not found: {group_name}")
+                        return {'CANCELLED'}
+                    data_to.node_groups = [group_name]
+
+                group = next(
+                    (node_group for node_group in data_to.node_groups
+                     if node_group and node_group.name.startswith(group_name)),
+                    None
+                )
+
             if group is None:
-                self.report({'ERROR'}, "Could not load the modifier node group")
+                self.report({'ERROR'}, "Could not load the original Geometry Nodes group.")
                 return {'CANCELLED'}
 
-            mod = obj.modifiers.new(name="Manip Verts: Apply", type='NODES')
-            mod.node_group = group
-            self.report({'INFO'}, "Manip Verts: Apply modifier added")
+            modifier = obj.modifiers.new(name="Manip Verts: Apply", type='NODES')
+            modifier.node_group = group
+            modifier.show_expanded = True
+            self.report({'INFO'}, "Manip Verts: Apply added. Its controls are available in this N-panel.")
             return {'FINISHED'}
+
         except Exception as exc:
-            self.report({'ERROR'}, f"Could not add modifier: {exc}")
+            self.report({'ERROR'}, f"Could not add the original modifier: {exc}")
             return {'CANCELLED'}
 
 
 class PN_OT_apply_modifier(bpy.types.Operator):
     bl_idname = "perfectly_normal.apply_modifier"
     bl_label = "Apply Normals"
-    bl_description = "Apply the Perfectly Normal modifier and bake its result"
+    bl_description = "Bake the configured custom normals into the active mesh"
     bl_options = {'REGISTER', 'UNDO'}
 
     modifier_name: bpy.props.StringProperty()
 
+    @classmethod
+    def poll(cls, context):
+        return _is_mesh_context(context, {'OBJECT'})
+
     def execute(self, context):
         obj = context.object
-        mod = obj.modifiers.get(self.modifier_name) if obj else None
-        if not mod or mod.type != 'NODES':
-            self.report({'WARNING'}, "Perfectly Normal modifier not found")
+        modifier = obj.modifiers.get(self.modifier_name) if obj else None
+        if modifier is None or modifier.type != 'NODES' or modifier.node_group is None:
+            self.report({'WARNING'}, "Perfectly Normal modifier not found.")
             return {'CANCELLED'}
+
+        ready_socket = _find_input_socket(modifier.node_group, "Ready to Apply")
+        if ready_socket and ready_socket.identifier in modifier:
+            if not bool(modifier[ready_socket.identifier]):
+                self.report(
+                    {'WARNING'},
+                    "Enable Ready to Apply before baking the custom normals."
+                )
+                return {'CANCELLED'}
+
         try:
-            bpy.ops.object.modifier_apply(modifier=mod.name)
+            if not bpy.ops.object.modifier_apply.poll():
+                self.report({'ERROR'}, "Blender cannot apply this modifier in the current context.")
+                return {'CANCELLED'}
+            result = bpy.ops.object.modifier_apply(modifier=modifier.name)
+            if 'CANCELLED' in result:
+                self.report({'ERROR'}, "Blender cancelled the modifier application.")
+                return {'CANCELLED'}
+            self.report({'INFO'}, "Custom normals applied to the mesh.")
             return {'FINISHED'}
         except Exception as exc:
-            self.report({'ERROR'}, str(exc))
+            self.report({'ERROR'}, f"Could not apply normals: {exc}")
             return {'CANCELLED'}
 
 
@@ -190,104 +428,233 @@ class PN_PT_sidebar(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Normals"
+    bl_icon = 'GEOMETRY_NODES'
+    bl_icon_value = 0
+    bl_description = "Create, edit, preview and bake custom face-corner normals."
 
     @classmethod
     def poll(cls, context):
-        return context.mode in {'OBJECT', 'EDIT_MESH'}
+        return context.area is not None and context.area.type == 'VIEW_3D'
 
     def draw(self, context):
         layout = self.layout
+        layout.use_property_decorate = False
         obj = context.object
-        compact = layout.column(align=True)
+        scene = context.scene
 
         if not obj or obj.type != 'MESH':
-            compact.label(text="Select a mesh object", icon='INFO')
+            layout.label(text="Select a mesh object to use Perfectly Normal.", icon='INFO')
+            if not asset_libs.get(asset_name):
+                layout.operator(PrefsInstall.bl_idname, text="Install Tool Assets", icon='IMPORT')
             return
 
-        # Compact tool strip: each action gets a custom mini-icon.
-        row = compact.row(align=True)
-        row.scale_y = 1.35
-        row.operator_context = 'INVOKE_DEFAULT'
-        row.operator("geometry.manip_verts_re_create", text="", icon_value=_icon_id("recreate"))
-        row.operator("geometry.manip_verts_remove", text="", icon_value=_icon_id("remove"))
-        if context.mode == 'EDIT_MESH':
-            row.operator("geometry.manip_verts_tweak", text="", icon_value=_icon_id("tweak"))
+        tools_ready = all(
+            _get_tool_operator(operator_id)[0] is not None
+            for operator_id in (_TOOL_RECREATE, _TOOL_REMOVE, _TOOL_TWEAK)
+        )
+
+        tools_box = layout.box()
+        title = tools_box.row(align=True)
+        logo = _icon_id("pn_logo")
+        if logo:
+            title.label(text="Perfectly Normal", icon_value=logo)
+        else:
+            title.label(text="Perfectly Normal", icon='GEOMETRY_NODES')
+
+        if not tools_ready:
+            warning = tools_box.column(align=True)
+            warning.label(text="Original tools are not registered.", icon='INFO')
+            warning.label(text="Install or refresh the bundled asset library.")
+            warning.operator(PrefsInstall.bl_idname, text="Install / Refresh Assets", icon='IMPORT')
+
+        action_row = tools_box.row(align=True)
+        action_row.scale_y = 1.2
+        action_row.enabled = tools_ready
+        action_row.operator(
+            PN_OT_recreate.bl_idname,
+            text="Recreate",
+            icon_value=_icon_id("recreate")
+        )
+        action_row.operator(
+            PN_OT_remove.bl_idname,
+            text="Remove",
+            icon_value=_icon_id("remove")
+        )
+
+        tools_box.prop(scene, "pn_only_manip_verts", text="Only Manip Verts")
 
         if context.mode == 'EDIT_MESH':
-            box = compact.box()
-            box.label(text="Tweak", icon='MOD_VERTEX_WEIGHT')
-            # Invoke the original asset operator so its native options remain available.
-            row = box.row(align=True)
-            row.scale_y = 1.15
-            row.operator("geometry.manip_verts_tweak", text="Tweak Options", icon_value=_icon_id("tweak"))
-            box.label(text="Select faces or Manip Verts", icon='INFO')
+            tweak_box = tools_box.box()
+            tweak_box.label(text="Tweak", icon_value=_icon_id("tweak"))
+            tweak_box.prop(scene, "pn_tweak_remove", text="Remove Tweak")
+            tweak_box.prop(
+                scene,
+                "pn_tweak_converge",
+                text="Converge",
+                slider=True
+            )
+            tweak_box.prop(scene, "pn_tweak_select_affected", text="Select Affected")
+            run_row = tweak_box.row()
+            run_row.scale_y = 1.15
+            run_row.enabled = tools_ready
+            run_row.operator(
+                PN_OT_tweak.bl_idname,
+                text="Run Tweak",
+                icon_value=_icon_id("tweak")
+            )
+            tweak_box.label(
+                text="Works on selected Manip Verts or selected faces.",
+                icon='INFO'
+            )
+        else:
+            tools_box.label(text="Enter Edit Mode to use Tweak.", icon='INFO')
 
-        compact.separator(factor=0.55)
-        mods = [m for m in obj.modifiers if m.type == 'NODES' and m.node_group
-                and "Manip Verts" in m.node_group.name]
-        if not mods:
-            row = compact.row()
-            row.scale_y = 1.25
-            row.operator("perfectly_normal.add_apply_modifier", text="Add Normal Modifier",
-                         icon_value=_icon_id("apply"))
-            compact.label(text="Required to preview custom normals", icon='INFO')
+        modifier_box = layout.box()
+        modifier_box.label(text="Preview & Apply", icon='GEOMETRY_NODES')
+
+        modifiers = [
+            modifier for modifier in obj.modifiers
+            if modifier.type == 'NODES'
+            and modifier.node_group is not None
+            and "Manip Verts: Apply" in modifier.node_group.name
+        ]
+
+        if not modifiers:
+            add_row = modifier_box.row()
+            add_row.scale_y = 1.2
+            add_row.enabled = context.mode == 'OBJECT'
+            add_row.operator(
+                PN_OT_add_apply_modifier.bl_idname,
+                text="Add Normal Modifier",
+                icon_value=_icon_id("apply")
+            )
+            if context.mode != 'OBJECT':
+                modifier_box.label(text="Switch to Object Mode to add the modifier.", icon='INFO')
+            else:
+                modifier_box.label(
+                    text="The modifier previews normals and prepares them for baking.",
+                    icon='INFO'
+                )
             return
 
-        for mod in mods:
-            box = compact.box()
-            head = box.row(align=True)
-            head.label(text=mod.name, icon='MOD_NODES')
-            apply_button = head.row()
-            apply_button.enabled = (context.mode == 'OBJECT')
-            apply_button.operator("perfectly_normal.apply_modifier", text="", icon='CHECKMARK').modifier_name = mod.name
+        for modifier in modifiers:
+            group_box = modifier_box.box()
+            heading = group_box.row(align=True)
+            heading.label(text=modifier.name, icon='GEOMETRY_NODES')
 
-            # Expose all public Geometry Nodes modifier inputs in the N-panel.
-            group = mod.node_group
-            items = getattr(group.interface, "items_tree", ())
-            for item in items:
-                if getattr(item, "item_type", None) == 'PANEL':
-                    sub = box.box()
-                    sub.label(text=item.name, icon='DISCLOSURE_TRI_DOWN')
-                    for child in item.interface_items:
-                        if getattr(child, "item_type", None) == 'SOCKET' and child.in_out == 'INPUT':
-                            identifier = child.identifier
-                            key = identifier
-                            if key in mod:
-                                try:
-                                    sub.prop(mod, f'["{key}"]', text=child.name)
-                                except Exception:
-                                    pass
-                elif getattr(item, "item_type", None) == 'SOCKET' and item.in_out == 'INPUT':
-                    identifier = item.identifier
-                    if identifier in mod:
-                        try:
-                            box.prop(mod, f'["{identifier}"]', text=item.name)
-                        except Exception:
-                            pass
+            inputs = _interface_inputs(modifier.node_group)
+            ready_socket = next(
+                (socket for socket in inputs
+                 if _normalize_label(socket.name) == "readytoapply"),
+                None
+            )
+            ready = (
+                bool(modifier.get(ready_socket.identifier, False))
+                if ready_socket else True
+            )
 
-            # Keep the external-geometry inputs visible even when the source group
-            # does not expose a named interface panel in this Blender version.
-            box.separator(factor=0.4)
-            box.label(text="Modifier settings are mirrored above", icon='INFO')
+            apply_row = heading.row()
+            apply_row.alignment = 'RIGHT'
+            apply_row.enabled = context.mode == 'OBJECT' and ready
+            apply_op = apply_row.operator(
+                PN_OT_apply_modifier.bl_idname,
+                text="Apply",
+                icon_value=_icon_id("apply")
+            )
+            apply_op.modifier_name = modifier.name
+
+            if ready_socket:
+                _draw_modifier_socket(group_box, modifier, ready_socket)
+                if not ready:
+                    group_box.label(
+                        text="Enable Ready to Apply before baking.",
+                        icon='INFO'
+                    )
+
+            external_toggle = next(
+                (socket for socket in inputs
+                 if _normalize_label(socket.name) == "useexternalgeometry"),
+                None
+            )
+            external_inputs = [
+                socket for socket in inputs
+                if socket is not ready_socket
+                and socket is not external_toggle
+                and (
+                    "external" in _normalize_label(
+                        getattr(getattr(socket, "parent", None), "name", "")
+                    )
+                    or _normalize_label(socket.name) in {"manipverts", "mesh"}
+                )
+            ]
+
+            regular_inputs = [
+                socket for socket in inputs
+                if socket is not ready_socket
+                and socket is not external_toggle
+                and socket not in external_inputs
+            ]
+
+            for socket in regular_inputs:
+                _draw_modifier_socket(group_box, modifier, socket)
+
+            if external_toggle or external_inputs:
+                external_box = group_box.box()
+                external_box.label(text="External Geometry", icon='OUTLINER_OB_MESH')
+
+                external_enabled = True
+                if external_toggle:
+                    _draw_modifier_socket(external_box, modifier, external_toggle)
+                    if external_toggle.identifier in modifier:
+                        external_enabled = bool(modifier[external_toggle.identifier])
+
+                external_fields = external_box.column(align=True)
+                external_fields.enabled = external_enabled
+                for socket in external_inputs:
+                    _draw_modifier_socket(external_fields, modifier, socket)
 
 
-def _register_sidebar_icons():
-    pcoll = previews.new()
-    icon_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets", "icons")
-    for name in ("recreate", "remove", "tweak", "apply", "external"):
-        path = os.path.join(icon_dir, name + ".png")
-        if os.path.exists(path):
-            pcoll.load(name, path, 'IMAGE')
-    _preview_collections["main"] = pcoll
+def _register_scene_properties():
+    bpy.types.Scene.pn_only_manip_verts = bpy.props.BoolProperty(
+        name="Only Manip Verts",
+        description="Delete the source surface and output only the Manip Vert geometry",
+        default=False
+    )
+    bpy.types.Scene.pn_tweak_remove = bpy.props.BoolProperty(
+        name="Remove Tweak",
+        description="Clear the existing tweak modification",
+        default=False
+    )
+    bpy.types.Scene.pn_tweak_converge = bpy.props.FloatProperty(
+        name="Converge",
+        description="Amount of convergence applied by the original Tweak tool",
+        subtype='FACTOR',
+        default=0.0,
+        min=0.0,
+        max=1.0
+    )
+    bpy.types.Scene.pn_tweak_select_affected = bpy.props.BoolProperty(
+        name="Select Affected",
+        description="Select the Manip Verts corresponding to selected faces",
+        default=False
+    )
 
 
-def _unregister_sidebar_icons():
-    for pcoll in _preview_collections.values():
-        previews.remove(pcoll)
-    _preview_collections.clear()
+def _unregister_scene_properties():
+    for name in (
+        "pn_only_manip_verts",
+        "pn_tweak_remove",
+        "pn_tweak_converge",
+        "pn_tweak_select_affected"
+    ):
+        if hasattr(bpy.types.Scene, name):
+            delattr(bpy.types.Scene, name)
 
 
 _sidebar_classes = (
+    PN_OT_recreate,
+    PN_OT_remove,
+    PN_OT_tweak,
     PN_OT_add_apply_modifier,
     PN_OT_apply_modifier,
     PN_PT_sidebar,
@@ -296,14 +663,27 @@ _sidebar_classes = (
 _original_register = register
 _original_unregister = unregister
 
+
 def register():
     _original_register()
+    _register_scene_properties()
     _register_sidebar_icons()
+
+    logo = _icon_id("pn_logo")
+    if logo:
+        try:
+            PN_PT_sidebar.bl_icon_value = logo
+        except (AttributeError, TypeError):
+            pass
+
     for cls in _sidebar_classes:
         bpy.utils.register_class(cls)
+
 
 def unregister():
     for cls in reversed(_sidebar_classes):
         bpy.utils.unregister_class(cls)
+
     _unregister_sidebar_icons()
+    _unregister_scene_properties()
     _original_unregister()

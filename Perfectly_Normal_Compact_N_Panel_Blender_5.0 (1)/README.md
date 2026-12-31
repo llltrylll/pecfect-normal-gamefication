@@ -1,33 +1,34 @@
-# Perfectly Normal — Compact N-Panel Edition
+# Perfectly Normal — Integrated N-Panel Edition
 
-This is a personal UI-focused fork of Perfectly Normal v0.0.3 for Blender 5.0.
+Personal UI-focused fork of Perfectly Normal v0.0.3, focused on Blender 5.3 on Windows. The original Geometry Nodes asset bundle is preserved.
 
-## What changed
-- Adds a dedicated **3D View > N-panel > Normals** tab.
-- Adds compact, icon-led actions for Recreate, Remove, and Tweak.
-- Adds an **Add Normal Modifier** action that loads the original `Manip Verts: Apply` Geometry Nodes group from the bundled `.blend`.
-- When the modifier is present, its exposed Geometry Nodes inputs are displayed in the N-panel.
-- Includes original custom PNG icons bundled in `assets/icons/`.
+## Main UI
 
-## What did not change
-- The original Geometry Nodes asset file is preserved byte-for-byte.
-- The original operators and their behavior are not rewritten.
-- The original asset-library preferences and installation workflow are retained.
-- No changes are made to the user's meshes unless they click one of the original tool actions or apply the modifier.
+Open the 3D View and press **N**. The **Normals** tab uses a custom PN icon and provides the primary workflow without requiring repeated visits to the Modifier properties.
 
-## Install
-1. In Blender 5.0, open **Edit > Preferences > Get Extensions > Install from Disk**.
-2. Select this ZIP.
-3. Enable **Perfectly Normal — Compact N-Panel Edition**.
-4. Open the 3D View, press `N`, and select the **Normals** tab.
+- **Recreate** — create one Manip Vert for each face-corner normal.
+- **Only Manip Verts** — choose the original tool's isolated-geometry workflow before recreating.
+- **Remove** — call the original tool that removes Manip Verts.
+- **Tweak** (Edit Mode) — set **Remove Tweak**, **Converge**, and **Select Affected** directly in the N-panel, then run the original Tweak tool.
+- **Preview & Apply** — add the original Manip Verts: Apply node modifier, edit its public inputs from the N-panel, choose external Manip Verts / Mesh objects, enable **Ready to Apply**, and bake the result with the Apply button.
 
-If the original asset library has not been installed yet, open the add-on preferences and use its asset installation control. The Recreate / Remove / Tweak buttons rely on the original Geometry Nodes asset operators being available.
+The N-panel controls call the original node-based tools. They do not replace their geometry logic.
 
-## Notes / limitations
-- The add-on's original Tweak operator owns its own options. The N-panel button invokes that original operator rather than reimplementing its behavior.
-- The modifier section dynamically displays public Geometry Nodes input sockets exposed by the original modifier group. Internal node settings that are not exposed by the original group cannot be edited from the N-panel.
-- Blender's exact Geometry Nodes interface API can vary between point releases. This fork targets Blender 5.0 and should be tested in the user's installed 5.0 build.
-- The custom icons are included as PNG previews. If Blender cannot load a preview, the panel falls back to Blender's built-in icon display where available.
+## Asset installation
+
+The original node-based tools are supplied by the bundled asset library. Use **Install / Refresh Assets** in the N-panel or the add-on preferences if Blender does not register the tools yet. The installer copies the complete assets directory, including nested files.
+
+## Preservation
+
+- `assets/perfectly_normal.blend` remains byte-for-byte identical to the original upload.
+- Original Geometry Nodes tools and modifier behavior are retained.
+- The original license and attribution are retained.
+- The extension manifest keeps its existing Blender 4.5 minimum; the working target for this UI branch is Blender 5.3.
+
+## Validation
+
+Python syntax can be checked statically. Blender registration and interactive tool behavior must still be tested inside Blender 5.3, because the host application is not available in the code-editing environment.
 
 ## License
-The original add-on is GPL-3.0-or-later. This UI modification is also distributed under GPL-3.0-or-later. See `LICENSE`.
+
+GPL-3.0-or-later. See `LICENSE`.

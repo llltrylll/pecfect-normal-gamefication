@@ -424,6 +424,30 @@ class PN_OT_apply_modifier(bpy.types.Operator):
             return {'CANCELLED'}
 
 
+class PN_OT_remove_apply_modifier(bpy.types.Operator):
+    bl_idname = "perfectly_normal.remove_apply_modifier"
+    bl_label = "Remove Normal Modifier"
+    bl_description = "Remove the preview modifier without applying it to the mesh"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    modifier_name: bpy.props.StringProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return _is_mesh_context(context, {'OBJECT'})
+
+    def execute(self, context):
+        obj = context.object
+        modifier = obj.modifiers.get(self.modifier_name) if obj else None
+        if modifier is None or modifier.type != 'NODES':
+            self.report({'WARNING'}, "Perfectly Normal modifier not found.")
+            return {'CANCELLED'}
+
+        obj.modifiers.remove(modifier)
+        self.report({'INFO'}, "Preview modifier removed. The mesh was not baked.")
+        return {'FINISHED'}
+
+
 class PN_PT_sidebar(bpy.types.Panel):
     bl_label = "Perfectly Normal"
     bl_idname = "PN_PT_sidebar"
@@ -450,10 +474,10 @@ class PN_PT_sidebar(bpy.types.Panel):
                 layout.operator(PrefsInstall.bl_idname, text="Install Tool Assets", icon='IMPORT')
             return
 
-        tools_ready = all(
-            _get_tool_operator(operator_id)[0] is not None
-            for operator_id in (_TOOL_RECREATE, _TOOL_REMOVE, _TOOL_TWEAK)
-        )
+        recreate_ready = _get_tool_operator(_TOOL_RECREATE)[0] is not None
+        remove_ready = _get_tool_operator(_TOOL_REMOVE)[0] is not None
+        tweak_ready = _get_tool_operator(_TOOL_TWEAK)[0] is not None
+        tools_ready = recreate_ready and remove_ready and tweak_ready
 
         tools_box = layout.box()
         title = tools_box.row(align=True)
@@ -471,13 +495,18 @@ class PN_PT_sidebar(bpy.types.Panel):
 
         action_row = tools_box.row(align=True)
         action_row.scale_y = 1.2
-        action_row.enabled = tools_ready
-        action_row.operator(
+
+        recreate_column = action_row.column()
+        recreate_column.enabled = recreate_ready
+        recreate_column.operator(
             PN_OT_recreate.bl_idname,
             text="Recreate",
             icon_value=_icon_id("recreate")
         )
-        action_row.operator(
+
+        remove_column = action_row.column()
+        remove_column.enabled = remove_ready
+        remove_column.operator(
             PN_OT_remove.bl_idname,
             text="Remove",
             icon_value=_icon_id("remove")
@@ -498,7 +527,7 @@ class PN_PT_sidebar(bpy.types.Panel):
             tweak_box.prop(scene, "pn_tweak_select_affected", text="Select Affected")
             run_row = tweak_box.row()
             run_row.scale_y = 1.15
-            run_row.enabled = tools_ready
+            run_row.enabled = tweak_ready
             run_row.operator(
                 PN_OT_tweak.bl_idname,
                 text="Run Tweak",
@@ -543,6 +572,13 @@ class PN_PT_sidebar(bpy.types.Panel):
             group_box = modifier_box.box()
             heading = group_box.row(align=True)
             heading.label(text=modifier.name, icon='GEOMETRY_NODES')
+            heading.prop(modifier, "show_viewport", text="Preview")
+            remove_button = heading.operator(
+                PN_OT_remove_apply_modifier.bl_idname,
+                text="",
+                icon='TRASH'
+            )
+            remove_button.modifier_name = modifier.name
 
             inputs = _interface_inputs(modifier.node_group)
             ready_socket = next(
@@ -555,16 +591,6 @@ class PN_PT_sidebar(bpy.types.Panel):
                 if ready_socket else True
             )
 
-            apply_row = heading.row()
-            apply_row.alignment = 'RIGHT'
-            apply_row.enabled = context.mode == 'OBJECT' and ready
-            apply_op = apply_row.operator(
-                PN_OT_apply_modifier.bl_idname,
-                text="Apply",
-                icon_value=_icon_id("apply")
-            )
-            apply_op.modifier_name = modifier.name
-
             if ready_socket:
                 _draw_modifier_socket(group_box, modifier, ready_socket)
                 if not ready:
@@ -572,6 +598,16 @@ class PN_PT_sidebar(bpy.types.Panel):
                         text="Enable Ready to Apply before baking.",
                         icon='INFO'
                     )
+
+            apply_row = group_box.row()
+            apply_row.scale_y = 1.15
+            apply_row.enabled = context.mode == 'OBJECT' and ready
+            apply_op = apply_row.operator(
+                PN_OT_apply_modifier.bl_idname,
+                text="Apply Normals",
+                icon_value=_icon_id("apply")
+            )
+            apply_op.modifier_name = modifier.name
 
             external_toggle = next(
                 (socket for socket in inputs
@@ -661,6 +697,7 @@ _sidebar_classes = (
     PN_OT_tweak,
     PN_OT_add_apply_modifier,
     PN_OT_apply_modifier,
+    PN_OT_remove_apply_modifier,
     PN_PT_sidebar,
 )
 

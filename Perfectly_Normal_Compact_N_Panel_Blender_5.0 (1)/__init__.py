@@ -66,8 +66,10 @@ class PrefsInstall(bpy.types.Operator):
             self.report({'ERROR'}, f"Failed: {str(e)}")
             return {'CANCELLED'}
 
-        lib = asset_libs.new()
-        lib.name = asset_name
+        lib = asset_libs.get(asset_name)
+        if lib is None:
+            lib = asset_libs.new()
+            lib.name = asset_name
         lib.path = dst
         lib.use_relative_path = False
         prefs.live_location = dst
@@ -576,10 +578,12 @@ class PN_PT_sidebar(bpy.types.Panel):
                  if _normalize_label(socket.name) == "useexternalgeometry"),
                 None
             )
+            ready_identifier = ready_socket.identifier if ready_socket else None
+            toggle_identifier = external_toggle.identifier if external_toggle else None
+
             external_inputs = [
                 socket for socket in inputs
-                if socket is not ready_socket
-                and socket is not external_toggle
+                if socket.identifier not in {ready_identifier, toggle_identifier}
                 and (
                     "external" in _normalize_label(
                         getattr(getattr(socket, "parent", None), "name", "")
@@ -587,12 +591,12 @@ class PN_PT_sidebar(bpy.types.Panel):
                     or _normalize_label(socket.name) in {"manipverts", "mesh"}
                 )
             ]
+            external_identifiers = {socket.identifier for socket in external_inputs}
 
             regular_inputs = [
                 socket for socket in inputs
-                if socket is not ready_socket
-                and socket is not external_toggle
-                and socket not in external_inputs
+                if socket.identifier not in {ready_identifier, toggle_identifier}
+                and socket.identifier not in external_identifiers
             ]
 
             for socket in regular_inputs:
